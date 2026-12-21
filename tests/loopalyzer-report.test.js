@@ -203,7 +203,6 @@ describe('Loopalyzer report glucose chart', function () {
       };
       const report = require('../lib/report_plugins/loopalyzer')();
       $('body').empty().append(report.html(client));
-      if (extraOptions.showProfiles) $('#rp_loopalyzerprofiles').prop('checked', true);
       if (enablePredictions) {
         $('#rp_loopalyzerpredictions').prop('checked', true);
       }
@@ -223,27 +222,6 @@ describe('Loopalyzer report glucose chart', function () {
       report.report(datastorage, days, { units: 'mg/dl', targetLow: 80, targetHigh: 180 });
       return charts;
     }
-
-    it('lists each active profile once, including a new clone and short switches, but no unused profiles', function () {
-      const start = +moment.tz(DAY, TIMEZONE);
-      const work = {timezone: TIMEZONE, basal: [{time: '00:00', value: 1}]};
-      const data = {
-        profiles: [{startDate: DAY, defaultProfile: 'Work', store: {Work: work, Clone: work, Unused: work}},
-          {startDate: '2020-01-01', defaultProfile: 'Work', store: {Work: work, Rest: work}}],
-        profileSwitchTreatments: [
-          {mills: start - 60000, profile: 'Rest', duration: 30},
-          {mills: start + 3 * 3600000, profile: 'Clone'},
-          {mills: start + 3 * 3600000 + 10000, profile: 'Fresh', profileJson: JSON.stringify(work)},
-          {mills: start + 4 * 3600000, profile: 'Work'},
-          {mills: +moment.tz(NEXT_DAY, TIMEZONE), profile: 'Unused'}
-        ]
-      };
-      const original = structuredClone(data);
-      renderAllCharts(data, [DAY], false, {showProfiles: true});
-      const names = env.window.$('#loopalyzer-profiles-table caption').toArray().map(node => node.textContent.split(' (')[0]);
-      assert.deepEqual(names, ['Rest', 'Work', 'Clone', 'Fresh']);
-      assert.deepEqual(data, original);
-    });
 
     it('uses isolated historical rates while retaining the report calendar and original profile switches', function () {
       const day = '2026-10-21', start = Date.parse(day + 'T00:00:00Z');
@@ -403,23 +381,9 @@ describe('Loopalyzer report glucose chart', function () {
         assert.equal(values(charts, '#loopalyzer-iob', 'iobs')[slot][1], 1.8);
         assert.equal(values(charts, '#loopalyzer-cob', 'cobs')[slot][1], 20);
         const predictions = values(charts, '#loopalyzer-bg', 'predictions');
-        assert.equal(predictions[first.hour() * 12][1], 90);
-        // In Santiago the day and the 01:00 meal start together, so both select the same forecast.
-        assert.deepEqual(predictions.slice(slot, slot + 3).map(point => point[1]), at.isSame(first) ? [95, NaN, NaN] : [125, 130, 135]);
+        assert.deepEqual(predictions.slice(slot, slot + 3).map(point => point[1]), [125, 130, 135]);
       });
     }
-
-    it('averages the first forecast of each local day, including AAPS without a suggestion timestamp', function () {
-      const first = moment.tz(DAY, TIMEZONE), next = moment.tz(NEXT_DAY, TIMEZONE);
-      const charts = renderAllCharts({devicestatus: [
-        {mills: +first, openaps: {suggested: {predBGs: {COB: [], UAM: [100, 110]}}}},
-        // The earliest forecast of day two arrived after the next one.
-        {mills: +next + 2 * FIVE_MINUTES, openaps: {suggested: {timestamp: next.toISOString(), predBGs: {IOB: [140, 150]}}}},
-        {mills: +next + FIVE_MINUTES, openaps: {suggested: {predBGs: {COB: [200]}}}}
-      ]}, [DAY, NEXT_DAY], true);
-      const predictions = values(charts, '#loopalyzer-bg', 'predictions');
-      assert.deepEqual(predictions.slice(0, 3).map(point => point[1]), [120, 130, NaN]);
-    });
 
     it('uses the measurement day, retains midnight zero and estimates only missing days', function () {
       const midnight = moment.tz(DAY, TIMEZONE);

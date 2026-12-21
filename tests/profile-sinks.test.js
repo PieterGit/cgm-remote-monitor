@@ -187,8 +187,12 @@ describe('profile-derived browser sinks', function () {
     var unsafeTime = '<img src=x onerror="window.profileInjected=true">00:00';
     var record = makeProfile();
     record.basal[0].time = unsafeTime;
+    var store = {};
+    store[unsafeName] = record;
+
     var profile = {
       applyTimezone: function (value) { return moment.utc(value); }
+      , parseInTimezone: function (value) { return moment.utc(value); }
     };
     var client = {
       sbx: {data: {profile: profile}}
@@ -196,8 +200,11 @@ describe('profile-derived browser sinks', function () {
     };
 
     require('../lib/report_plugins/loopalyzer')().renderProfilesTable([
-      Object.assign({profileName: unsafeName, startDate: '2024-12-31T00:00:00.000Z'}, record)
-    ], client);
+      {
+        startDate: '2024-12-31T00:00:00.000Z'
+        , store: store
+      }
+    ], ['2025-01-01'], client);
 
     $('#loopalyzer-profiles-table caption').first().text().should.startWith(unsafeName);
     $('#loopalyzer-profiles-table').text().should.containEql(unsafeTime);
