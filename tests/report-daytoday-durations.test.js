@@ -129,7 +129,7 @@ describe('day-to-day report: events with a duration', function () {
         dailyCarbs: 0
         , dailyFat: 0
         , dailyProtein: 0
-        , devicestatus: []
+        , devicestatus: options && options.devicestatus || []
         , sgv: readings || [0, LAST_READING].map(offset => ({
           color: 'green', date: new Date(START[day] + offset), mills: START[day] + offset, sgv: 120, type: 'sgv'
         }))
@@ -160,6 +160,21 @@ describe('day-to-day report: events with a duration', function () {
       [[0, 5, 10], [30, 35]].map(minutes => minutes.map(minute => START[DAY1] + minute * 60000)));
     assert.ok(paths.every(path => path.getAttribute('stroke') === '#348165'));
     assert.ok(paths.every(path => path.__data__.points.every(point => point.reading.type === 'sgv')));
+  });
+
+  it('starts the night with the first prediction of the day', function () {
+    const status = (minutes, values) => ({openaps: {suggested: {
+      timestamp: new Date(START[DAY1] + minutes * 60000).toISOString(), predBGs: {IOB: values}
+    }}});
+    const predicted = devicestatus => {
+      render([DAY1], [], {predicted: true, predictedTruncate: true, devicestatus});
+      return Array.from(env.document.querySelectorAll('#daytodaychart-' + DAY1 + ' circle'))
+        .map(node => node.__data__).filter(point => point && point.color === '#8E5FD0')
+        .map(point => [(point.date - START[DAY1]) / 60000, point.sgv]);
+    };
+    assert.deepEqual(predicted([status(2, [100, 110])]), [[2, 100], [7, 110]], 'the only prediction');
+    // As the API returns them: newest first.
+    assert.deepEqual(predicted([status(7, [200, 210]), status(2, [100, 110])]), [[2, 100], [7, 110]]);
   });
 
   for (const units of ['mg/dl', 'mmol']) {

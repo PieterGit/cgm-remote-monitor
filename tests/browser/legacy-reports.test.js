@@ -20,7 +20,7 @@ function queryKey(value) {
 }
 
 describe('legacy reports in a real browser', function () {
-  let server, origin, markup, requests, responses, reportProfile;
+  let server, origin, markup, requests, responses, reportProfile, laterProfiles;
   before(async function () {
     const root = process.env.NIGHTSCOUT_REPORT_REFERENCE_ROOT || path.resolve(__dirname, '../..');
     const file = path.join(root, 'views/reportindex.html');
@@ -55,13 +55,13 @@ describe('legacy reports in a real browser', function () {
     app.get('/translations/{*path}', (request, response) => response.json({}));
     app.get('/api/v1/profiles', (request, response) => {
       const params = new URL(request.originalUrl, 'http://127.0.0.1').searchParams;
-      const at = Date.parse(reportProfile.startDate);
-      const matches = [['$gt', (a, b) => a > b], ['$gte', (a, b) => a >= b],
+      const at = record => Date.parse(record.startDate);
+      const direction = params.get('sort[startDate]') === '1' ? 1 : -1;
+      response.json((laterProfiles || []).concat(reportProfile).filter(record => [['$gt', (a, b) => a > b], ['$gte', (a, b) => a >= b],
         ['$lt', (a, b) => a < b], ['$lte', (a, b) => a <= b]].every(([operator, compare]) => {
         const value = params.get('find[startDate][' + operator + ']');
-        return value === null || compare(at, Date.parse(value));
-      });
-      response.json(matches ? [reportProfile] : []);
+        return value === null || compare(at(record), Date.parse(value));
+      })).sort((a, b) => direction * (at(a) - at(b))).slice(0, Number(params.get('count')) || 10));
     });
     app.get(['/api/v1/entries.json', '/api/v1/treatments.json', '/api/v1/food/regular.json', '/api/v1/devicestatus.json'],
       (request, response) => response.json(responses.get(queryKey(request.originalUrl)) || []));
@@ -977,6 +977,104 @@ describe('legacy reports in a real browser', function () {
       } finally {responses.set(key, previous); reportProfile.store.Default.timezone = previousZone;}
     });
   }
+
+  describe('Loopalyzer profiles table', function () {
+    const all = value => [{time: '00:00', value}];
+    const schedule = (basal, carbratio, sens) => ({timezone: 'UTC', units: 'mg/dl', dia: 6, basal: all(basal),
+      carbratio: all(carbratio), sens: all(sens), target_low: all(90), target_high: all(110)});
+    const work = schedule(1, 10, 50), rest = schedule(0.8, 12, 60), fresh = schedule(1.3, 9, 45);
+    const stored = (startDate, store) => ({startDate, defaultProfile: Object.keys(store)[0], store});
+    // As AAPS uploads it: named 'Fresh (120%)' with the profile at 100% embedded
+    const activate = (created_at, profile, embedded, duration = 0, percentage = 100) => ({eventType: 'Profile Switch', created_at,
+      profile: profile + (percentage === 100 ? '' : ' (' + percentage + '%)'), originalProfileName: profile, percentage, timeshift: 0,
+      duration, profileJson: JSON.stringify(embedded)});
+    const day = date => '/api/v1/treatments.json?find[created_at][$gte]=' + date + 'T00:00:00.000Z&find[created_at][$lt]=' +
+      new Date(Date.parse(date) + 86400000).toISOString() + '&count=1000';
+    const before = '/api/v1/treatments.json?find[eventType]=Profile Switch&find[created_at][$lte]=2015-08-08T00:00:00.000Z&count=1';
+
+    // Profiles table captions for 8 August 2015, without their dates, and the basal rate drawn at noon and 13:00.
+    async function shown(profiles, treatments, lazily) {
+      const keys = Object.keys(treatments).map(queryKey), previous = keys.map(key => responses.get(key));
+      Object.values(treatments).forEach((rows, index) => responses.set(keys[index], rows));
+      laterProfiles = profiles;
+      let result;
+      try {
+        await withReports(async page => {
+          await page.evaluate(() => {
+            const plot = window.$.plot;
+            window.$.plot = Object.assign(function (selector, data, options) {
+              if (selector === '#loopalyzer-basal') window.basalRates = data[0].data.map(point => point[1]);
+              return plot.call(this, selector, data, options);
+            }, plot);
+          });
+          await page.locator('#rp_to').fill('2015-08-08');
+          await page.locator('#loopalyzer').click();
+          if (lazily) {
+            // Loaded for another tab, then drawn from that data when the Loopalyzer tab opens.
+            await show(page); await page.locator('#rp_loopalyzerprofiles').check();
+            await page.locator('#daytoday').click(); await show(page);
+            await page.evaluate(() => { window.basalRates = null; });
+            await page.locator('#loopalyzer').click(); await page.waitForFunction(() => window.basalRates);
+          } else {
+            await show(page);
+            await page.locator('#rp_loopalyzerprofiles').check(); await show(page);
+          }
+          result = {
+            names: (await page.locator('#loopalyzer-profiles-table caption').allTextContents()).map(text => text.replace(/ \([^()]*\)$/, '')),
+            noon: await page.evaluate(() => window.basalRates[144]), later: await page.evaluate(() => window.basalRates[156])
+          };
+        });
+      } finally {
+        laterProfiles = undefined;
+        keys.forEach((key, index) => previous[index] === undefined ? responses.delete(key) : responses.set(key, previous[index]));
+      }
+      return result;
+    }
+
+    it('shows a profile cloned, edited and activated on the last selected day', async function () {
+      // AAPS stores every local profile in each record: one when it is cloned, one when the clone is edited.
+      assert.deepEqual(await shown([
+        stored('2015-08-01T09:00:00.000Z', {Work: work}),
+        stored('2015-08-08T12:10:00.000Z', {Work: work, 'Work copy': work}),
+        stored('2015-08-08T12:13:00.000Z', {Work: work, Fresh: fresh})
+      ], {
+        [before]: [activate('2015-08-01T09:01:00.000Z', 'Work', work)],
+        [day('2015-08-08')]: [activate('2015-08-08T12:15:00.000Z', 'Fresh', fresh)]
+      }), {names: ['Work', 'Fresh'], noon: 1, later: 1.3});
+    });
+
+    it('uses every version of a profile stored on the last selected day', async function () {
+      const first = schedule(1.1, 10, 50), second = schedule(1.2, 10, 50);
+      assert.deepEqual(await shown([
+        stored('2015-08-01T09:00:00.000Z', {Work: work}),
+        stored('2015-08-08T12:10:00.000Z', {Work: first}), stored('2015-08-08T12:13:00.000Z', {Work: second})
+      ], {[day('2015-08-08')]: [activate('2015-08-08T12:15:00.000Z', 'Work', second)]}), {names: ['Work', 'Work', 'Work'], noon: 1, later: 1.2});
+    });
+
+    it('uses every version of a profile stored on the last day when the data was loaded for another tab', async function () {
+      const first = schedule(1.1, 10, 50), second = schedule(1.2, 10, 50);
+      assert.deepEqual(await shown([
+        stored('2015-08-01T09:00:00.000Z', {Work: work}),
+        stored('2015-08-08T12:10:00.000Z', {Work: first}), stored('2015-08-08T12:13:00.000Z', {Work: second})
+      ], {[day('2015-08-08')]: [activate('2015-08-08T12:15:00.000Z', 'Work', second)]}, true), {names: ['Work', 'Work', 'Work'], noon: 1, later: 1.2});
+    });
+
+    it('lists a profile once however often its percentage changes, and charts the percentage', async function () {
+      const result = await shown([stored('2015-08-01T09:00:00.000Z', {Work: work}), stored('2015-08-08T12:10:00.000Z', {Work: work, Fresh: fresh})], {
+        [before]: [activate('2015-08-01T09:01:00.000Z', 'Work', work)],
+        [day('2015-08-08')]: [activate('2015-08-08T12:15:00.000Z', 'Fresh', fresh, 0, 120), activate('2015-08-08T12:30:00.000Z', 'Fresh', fresh, 0, 80),
+          activate('2015-08-08T12:45:00.000Z', 'Fresh', fresh, 0, 120)]
+      });
+      assert.deepEqual({...result, later: +result.later.toFixed(3)}, {names: ['Work', 'Fresh'], noon: 1, later: 1.56});
+    });
+
+    it('returns to the permanent profile when the newest earlier switch was temporary', async function () {
+      assert.deepEqual(await shown([stored('2015-07-01T09:00:00.000Z', {Work: work, Rest: rest, Fresh: fresh})], {
+        [before]: [activate('2015-08-05T09:00:00.000Z', 'Rest', rest, 60)],
+        [before + '&find[duration]=0']: [activate('2015-07-20T09:00:00.000Z', 'Fresh', fresh)]
+      }), {names: ['Fresh'], noon: 1.3, later: 1.3});
+    });
+  });
 
   async function renderPentagonFixture(page) {
     await page.locator('#glucosedistribution').click();

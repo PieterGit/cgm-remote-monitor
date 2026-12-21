@@ -184,7 +184,7 @@ describe('profile and settings components in a real browser', function () {
           }}}, translate: value => value};
           window.Nightscout.client = client;
           const plugins = window.Nightscout.report_plugins_preinit({language: {translate: client.translate}});
-          plugins('loopalyzer').renderProfilesTable([{startDate: '2024-12-31T00:00:00.000Z', store: {[names[2]]: profile}}], ['2025-01-01'], client);
+          plugins('loopalyzer').renderProfilesTable([{...profile, startDate: '2024-12-31T00:00:00.000Z', profileName: names[2]}], client);
         }, unsafeTime);
         assert.ok((await page.locator('#loopalyzer-profiles-table caption').first().textContent()).startsWith(profileNames[2]));
         assert.ok((await page.locator('#loopalyzer-profiles-table').textContent()).includes(unsafeTime));

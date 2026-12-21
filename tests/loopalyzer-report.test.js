@@ -203,6 +203,7 @@ describe('Loopalyzer report glucose chart', function () {
       };
       const report = require('../lib/report_plugins/loopalyzer')();
       $('body').empty().append(report.html(client));
+      if (extraOptions.showProfiles) $('#rp_loopalyzerprofiles').prop('checked', true);
       if (enablePredictions) {
         $('#rp_loopalyzerpredictions').prop('checked', true);
       }
@@ -222,6 +223,75 @@ describe('Loopalyzer report glucose chart', function () {
       report.report(datastorage, days, { units: 'mg/dl', targetLow: 80, targetHigh: 180 });
       return charts;
     }
+
+    it('lists each active profile once, including a new clone and short switches, but no unused profiles', function () {
+      const start = +moment.tz(DAY, TIMEZONE);
+      const work = {timezone: TIMEZONE, basal: [{time: '00:00', value: 1}]};
+      const data = {
+        profiles: [{startDate: DAY, defaultProfile: 'Work', store: {Work: work, Clone: work, Unused: work}},
+          {startDate: '2020-01-01', defaultProfile: 'Work', store: {Work: work, Rest: work}}],
+        profileSwitchTreatments: [
+          {mills: start - 60000, profile: 'Rest', duration: 30},
+          {mills: start + 3 * 3600000, profile: 'Clone'},
+          {mills: start + 3 * 3600000 + 10000, profile: 'Fresh', profileJson: JSON.stringify(work)},
+          {mills: start + 4 * 3600000, profile: 'Work'},
+          {mills: +moment.tz(NEXT_DAY, TIMEZONE), profile: 'Unused'}
+        ]
+      };
+      const original = structuredClone(data);
+      renderAllCharts(data, [DAY], false, {showProfiles: true});
+      const names = env.window.$('#loopalyzer-profiles-table caption').toArray().map(node => node.textContent.split(' (')[0]);
+      assert.deepEqual(names, ['Rest', 'Work', 'Clone', 'Fresh']);
+      assert.deepEqual(data, original);
+    });
+
+    // As AAPS uploads them: one record with every local profile, and switches named like 'Fresh (120%)'
+    // that embed the profile at 100%.
+    function aaps (store, switches) {
+      const day = moment.tz(DAY, TIMEZONE);
+      const rates = (basal, sens) => ({timezone: TIMEZONE, basal: [{time: '00:00', value: basal}, {time: '06:00', value: basal + 0.2}],
+        carbratio: [{time: '00:00', value: 10}], sens: [{time: '00:00', value: sens}]});
+      const profiles = {Work: rates(1, 50), Fresh: rates(1.3, 45)};
+      const data = {
+        profiles: [
+          {startDate: day.clone().add(9, 'hours').toISOString(), defaultProfile: 'Work', store: {Work: profiles.Work, Fresh: profiles.Fresh}},
+          {startDate: '2020-01-01', defaultProfile: 'Work', store: {Work: profiles.Work}}
+        ].slice(store),
+        profileSwitchTreatments: switches.map(([hour, name, percentage]) => ({
+          eventType: 'Profile Switch', mills: +day + hour * 3600000, duration: 0, timeshift: 0, percentage,
+          profile: name + (percentage === 100 ? '' : ' (' + percentage + '%)'), originalProfileName: name,
+          profileJson: JSON.stringify(profiles[name])
+        }))
+      };
+      renderAllCharts(data, [DAY], false, {showProfiles: true});
+      return env.window.$('#loopalyzer-profiles-table caption').toArray().map(node => {
+        const table = node.parentNode;
+        const [, name, since] = node.textContent.match(/^(.*) \(([^()]*)\)$/);
+        return [name, moment.tz(since, 'L LT', TIMEZONE).hour(),
+          Number(table.querySelector('tbody td td:nth-child(2)').textContent)];
+      });
+    }
+
+    it('lists a profile created and activated on the selected day with its own rates', function () {
+      assert.deepEqual(aaps(0, [[-24, 'Work', 100], [10, 'Fresh', 100]]), [['Work', 0, 1], ['Fresh', 10, 1.3]]);
+      // Also when only the switch, with its embedded profile, has reached Nightscout
+      assert.deepEqual(aaps(1, [[-24, 'Work', 100], [10, 'Fresh', 100]]), [['Work', 0, 1], ['Fresh', 10, 1.3]]);
+    });
+
+    it('lists a profile once, with its own rates, however often its percentage changes', function () {
+      assert.deepEqual(aaps(0, [[-24, 'Work', 100], [10, 'Fresh', 120], [12, 'Fresh', 80], [14, 'Fresh', 100], [16, 'Fresh', 120],
+        [18, 'Work', 90]]), [['Work', 0, 1], ['Fresh', 10, 1.3]]);
+    });
+
+    it('lists the profile that returns when a temporary switch ends', function () {
+      const work = {timezone: TIMEZONE, basal: [{time: '00:00', value: 1}]};
+      renderAllCharts({
+        profiles: [{startDate: '2020-01-01', defaultProfile: 'Work', store: {Work: work, Rest: work}}],
+        profileSwitchTreatments: [{mills: +moment.tz(DAY, TIMEZONE) - 60000, profile: 'Rest', duration: 30}]
+      }, [DAY], false, {showProfiles: true});
+      const names = env.window.$('#loopalyzer-profiles-table caption').toArray().map(node => node.textContent.split(' (')[0]);
+      assert.deepEqual(names, ['Rest', 'Work']);
+    });
 
     it('uses isolated historical rates while retaining the report calendar and original profile switches', function () {
       const day = '2026-10-21', start = Date.parse(day + 'T00:00:00Z');
@@ -374,7 +444,9 @@ describe('Loopalyzer report glucose chart', function () {
           }};
         }
         const charts = renderAllCharts({
-          allstatsrecords: [glucoseAt(at, 125)], treatments: [mealAt(at)],
+          // One minute after `at`: where the day itself starts at `at`, the day's first prediction
+          // is made at that same instant and would rightly be the one shown for a meal then.
+          allstatsrecords: [glucoseAt(at, 125)], treatments: [mealAt(at.clone().add(1, 'minute'))],
           devicestatus: [status(predictedAt, 1.8, 20, [125, 130, 135]), status(first, 0.4, 0, [90, 95])]
         }, [day], true, {timezone});
         const slot = predictedAt.hour() * 12 + predictedAt.minute() / 5;
@@ -384,6 +456,28 @@ describe('Loopalyzer report glucose chart', function () {
         assert.deepEqual(predictions.slice(slot, slot + 3).map(point => point[1]), [125, 130, 135]);
       });
     }
+
+    function predictionStatus (time, values) {
+      return {device: 'loop://test', mills: time.valueOf(), loop: {predicted: {startDate: time.toISOString(), values}}};
+    }
+
+    it('plots the only prediction of a day', function () {
+      const at = moment.tz(DAY + 'T00:05', TIMEZONE);
+      const charts = renderAllCharts({devicestatus: [predictionStatus(at, [125, 130, 135])]}, [DAY], true);
+      const predictions = values(charts, '#loopalyzer-bg', 'predictions').map(point => point[1]);
+      assert.deepEqual(predictions.slice(0, 5), [NaN, 125, 130, 135, NaN]);
+    });
+
+    it('starts the night with the first prediction after midnight, not the second', function () {
+      const first = moment.tz(DAY + 'T00:00', TIMEZONE);
+      const second = first.clone().add(5, 'minutes');
+      // As the API returns them: newest first.
+      const charts = renderAllCharts({
+        devicestatus: [predictionStatus(second, [200, 210, 220]), predictionStatus(first, [100, 110, 120])]
+      }, [DAY], true);
+      const predictions = values(charts, '#loopalyzer-bg', 'predictions').map(point => point[1]);
+      assert.deepEqual(predictions.slice(0, 4), [100, 110, 120, NaN]);
+    });
 
     it('uses the measurement day, retains midnight zero and estimates only missing days', function () {
       const midnight = moment.tz(DAY, TIMEZONE);

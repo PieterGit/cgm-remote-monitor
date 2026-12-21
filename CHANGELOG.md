@@ -170,6 +170,13 @@ on, and both may change in a later release. See
   Isolate historical calculations from shared profiles and treatments so note-only
   edits retain profile-switch names and repeated reports keep the same timezone.
   Use the isolated historical model for Loopalyzer rates and insulin calculations too.
+- **Loopalyzer profiles table:** List every profile in force on the selected days,
+  including Profile Switches, instead of at most three stored records. List each
+  profile once, also when AAPS activates it at another percentage or timeshift. Reports load
+  every profile stored on the last selected day and return to the permanent profile
+  after a temporary switch, so their basal rates no longer come from an older profile.
+- **Overnight predictions:** Day to Day and Loopalyzer start the night with the first
+  prediction after midnight. They skipped it, and showed none for a single prediction.
 - **Calibrations report:** Match raw sensor signals consistently with either
   date order, excluding derived readings and missing or stale signals. Explain
   automatic chart selection, label meter values and missing raw data, and use
